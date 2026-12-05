@@ -1,7 +1,8 @@
 from typing import Any, Callable
 
-from ..helper import resolve_if_needed
-from .base import BaseOperation
+from ..helper import operand_resolver, resolve_if_needed
+from .base import BaseOperation, Step
+from .comparator import _compile_binary
 
 
 class CombinationOperation(BaseOperation):
@@ -17,8 +18,13 @@ class CombinationOperation(BaseOperation):
     def resolve(self, value: Any, initial_value: Any) -> Any:
         return self.combinator(value, resolve_if_needed(self.right, initial_value=initial_value))
 
+    def compile(self) -> Step:
+        return _compile_binary(self.combinator, self.right)
+
 
 class ImportantCombinationOperation(CombinationOperation):
+    __slots__ = ()
+
     important = True
 
 
@@ -34,3 +40,18 @@ class RCombinationOperation(BaseOperation):
 
     def resolve(self, value: Any, initial_value: Any) -> Any:
         return self.combinator(resolve_if_needed(self.left, initial_value), value)
+
+    def compile(self) -> Step:
+        combinator, left = self.combinator, self.left
+        resolve_left = operand_resolver(left)
+        if resolve_left is None:
+
+            def step(value: Any, initial_value: Any) -> Any:
+                return combinator(left, value)
+
+        else:
+
+            def step(value: Any, initial_value: Any) -> Any:
+                return combinator(resolve_left(initial_value), value)
+
+        return step

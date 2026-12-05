@@ -1,7 +1,20 @@
 import operator
 import re
 from functools import wraps
-from typing import Any, Callable, Container, Optional, Pattern, Tuple, Type, TypeVar, Union
+from itertools import groupby
+from typing import (
+    Any,
+    Callable,
+    Container,
+    List,
+    Optional,
+    Pattern,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+)
 from warnings import warn
 
 from magic_filter.exceptions import (
@@ -25,9 +38,90 @@ from magic_filter.operations import (
     RCombinationOperation,
     SelectorOperation,
 )
+from magic_filter.operations.base import REJECTED, Step
 from magic_filter.util import and_op, contains_op, in_op, not_contains_op, not_in_op, or_op
 
 MagicT = TypeVar("MagicT", bound="MagicFilter")
+
+
+def _step_of(operation: BaseOperation) -> Step:
+    # A subclass that overrides only `resolve` keeps its own semantics:
+    # take `compile` only when no class below it in the MRO redefines `resolve`.
+    owner = next(
+        klass
+        for klass in type(operation).__mro__
+        if "compile" in vars(klass) or "resolve" in vars(klass)
+    )
+    return operation.compile() if "compile" in vars(owner) else operation.resolve
+
+
+def _getattr_path(names: Tuple[str, ...]) -> Step:
+    def step(value: Any, initial_value: Any) -> Any:
+        for name in names:
+            value = getattr(value, name, REJECTED)
+            if value is REJECTED:
+                return REJECTED
+        return value
+
+    return step
+
+
+def _steps(operations: Sequence[BaseOperation]) -> List[Tuple[Step, bool]]:
+    """``(step, important)`` per operation; consecutive plain attribute lookups fuse into one."""
+    steps: List[Tuple[Step, bool]] = []
+    for is_attr, group in groupby(operations, key=lambda op: type(op) is GetAttributeOperation):
+        ops = tuple(group)
+        if is_attr and len(ops) > 1:
+            steps.append((_getattr_path(tuple(op.name for op in ops)), False))  # type: ignore
+        else:
+            steps.extend((_step_of(op), op.important) for op in ops)
+    return steps
+
+
+def _identity(value: Any, initial_value: Any) -> Any:
+    return value
+
+
+def _node(step: Step, next_node: Optional[Step], on_reject: Optional[Step]) -> Step:
+    # The rest of the chain, re-rooted on each item in the switch modes
+    rest = next_node or _identity
+
+    def node(value: Any, initial_value: Any) -> Any:
+        try:
+            value = step(value, initial_value)
+        except RejectOperations:
+            value = REJECTED
+        except SwitchModeToAll:
+            return all(rest(item, item) for item in value)
+        except SwitchModeToAny:
+            return any(rest(item, item) for item in value)
+        if value is REJECTED:
+            # Skip to the next important operation with None, or finish with None
+            return None if on_reject is None else on_reject(None, initial_value)
+        return value if next_node is None else next_node(value, initial_value)
+
+    return node
+
+
+def _chain(steps: List[Tuple[Step, bool]]) -> Optional[Step]:
+    """Link the steps right to left; the first node, or None for an empty chain."""
+    node: Optional[Step] = None
+    on_reject: Optional[Step] = None  # the nearest important node after the current one
+    for step, important in reversed(steps):
+        node = _node(step, node, on_reject)
+        if important:
+            on_reject = node
+    return node
+
+
+def _root(first: Optional[Step]) -> Callable[[Any], Any]:
+    if first is None:
+        return lambda value: value
+
+    def compiled(value: Any) -> Any:
+        return first(value, value)
+
+    return compiled
 
 
 class RegexpMode:
@@ -39,10 +133,11 @@ class RegexpMode:
 
 
 class MagicFilter:
-    __slots__ = ("_operations",)
+    __slots__ = ("_operations", "_compiled")
 
     def __init__(self, operations: Tuple[BaseOperation, ...] = ()) -> None:
         self._operations = operations
+        self._compiled: Optional[Callable[[Any], Any]] = None
 
     # An instance of MagicFilter cannot be used as an iterable object because objects
     # with a __getitem__ method can be endlessly iterated, which is not the desired behavior.
@@ -69,32 +164,32 @@ class MagicFilter:
     def _exclude_last(self: MagicT) -> MagicT:
         return self._new(self._operations[:-1])
 
-    def _resolve(self, value: Any, operations: Optional[Tuple[BaseOperation, ...]] = None) -> Any:
-        initial_value = value
-        if operations is None:
-            operations = self._operations
-        rejected = False
-        for index, operation in enumerate(operations):
-            if rejected and not operation.important:
-                continue
-            try:
-                value = operation.resolve(value=value, initial_value=initial_value)
-            except SwitchModeToAll:
-                return all(self._resolve(value=item, operations=operations[index + 1 :]) for item in value)
-            except SwitchModeToAny:
-                return any(self._resolve(value=item, operations=operations[index + 1 :]) for item in value)
-            except RejectOperations:
-                rejected = True
-                value = None
-                continue
-            rejected = False
-        return value
+    @property
+    def operations(self) -> Tuple[BaseOperation, ...]:
+        """The operations of this filter in application order (read-only)."""
+        return self._operations
+
+    def compile(self) -> Callable[[Any], Any]:
+        """
+        Return ``check(value)``, equal to ``self.resolve(value)`` for every value.
+
+        Built on the first call and cached: every call returns the same object.
+        """
+        compiled = self._compiled
+        if compiled is None:
+            # ponytail: no lock; a race builds two equivalent closures and the last write wins
+            compiled = self._compiled = _root(_chain(_steps(self._operations)))
+        return compiled
+
+    def __reduce__(self) -> Tuple[Any, ...]:
+        # The cached closure is not picklable; it is rebuilt on demand
+        return type(self), (self._operations,)
 
     def __bool__(self) -> bool:
         return True
 
     def resolve(self: MagicT, value: Any) -> Any:
-        return self._resolve(value=value)
+        return (self._compiled or self.compile())(value)
 
     def __getattr__(self: MagicT, item: Any) -> MagicT:
         if item.startswith("_"):
@@ -280,7 +375,7 @@ class MagicFilter:
         regexp_func = getattr(pattern, mode)
         return self._extend(FunctionOperation(regexp_func))
 
-    def func(self: MagicT, func: Callable[[Any], Any], *args: Any, **kwargs: Any) -> MagicT:
+    def func(self: MagicT, func: Callable[..., Any], *args: Any, **kwargs: Any) -> MagicT:
         return self._extend(FunctionOperation(func, *args, **kwargs))
 
     def cast(self: MagicT, func: Callable[[Any], Any]) -> MagicT:

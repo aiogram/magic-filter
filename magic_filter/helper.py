@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Callable, Optional
 
 
 def resolve_if_needed(value: Any, initial_value: Any) -> Any:
@@ -8,3 +8,12 @@ def resolve_if_needed(value: Any, initial_value: Any) -> Any:
     if not isinstance(value, MagicFilter):
         return value
     return value.resolve(initial_value)
+
+
+def operand_resolver(value: Any) -> Optional[Callable[[Any], Any]]:
+    """``value.resolve`` for a magic operand, ``None`` for a constant."""
+    from magic_filter import MagicFilter
+
+    if not isinstance(value, MagicFilter):
+        return None
+    return value.resolve
