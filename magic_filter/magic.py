@@ -47,11 +47,7 @@ MagicT = TypeVar("MagicT", bound="MagicFilter")
 def _step_of(operation: BaseOperation) -> Step:
     # A subclass that overrides only `resolve` keeps its own semantics:
     # take `compile` only when no class below it in the MRO redefines `resolve`.
-    owner = next(
-        klass
-        for klass in type(operation).__mro__
-        if "compile" in vars(klass) or "resolve" in vars(klass)
-    )
+    owner = next(klass for klass in type(operation).__mro__ if "compile" in vars(klass) or "resolve" in vars(klass))
     return operation.compile() if "compile" in vars(owner) else operation.resolve
 
 
