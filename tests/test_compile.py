@@ -63,6 +63,12 @@ class Upper(GetAttributeOperation):
         return str(getattr(value, self.name, "")).upper()
 
 
+class TaggedFilter(MagicFilter):
+    def __init__(self, *, operations: Any = (), tag: str = "") -> None:
+        super().__init__(operations)
+        self.tag = tag
+
+
 def test_compile_is_cached():
     rule = F.text == "x"
     check = rule.compile()
@@ -88,6 +94,32 @@ def test_subclass_overriding_only_resolve_keeps_it():
     rule = MagicFilter()._extend(Upper("text")) == "ABC"
     assert rule.resolve(SimpleNamespace(text="abc")) is True
     assert rule.resolve(object()) is False
+
+
+def test_resolve_set_on_the_instance_is_used():
+    class InstanceResolve:
+        important = False
+
+        def __init__(self) -> None:
+            self.resolve = lambda value, initial_value: value + 1
+
+    assert F._extend(InstanceResolve()).resolve(1) == 2  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("clone", [copy.copy, copy.deepcopy, lambda rule: pickle.loads(pickle.dumps(rule))])
+def test_subclass_state_survives_copy(clone: Any):
+    rule = TaggedFilter().a  # _extend() builds the filter through the constructor
+    rule.tag, rule.note = "x", "n"
+    assert rule.resolve(None) is None
+    restored = clone(rule)
+    assert (type(restored), restored.tag, restored.note) == (TaggedFilter, "x", "n")
+    assert restored.resolve(SimpleNamespace(a=1)) == 1
+
+
+def test_unpickles_a_1x_state():
+    rule = MagicFilter.__new__(MagicFilter)
+    rule.__setstate__((None, {"_operations": (F.a == 1).operations}))
+    assert rule.resolve(SimpleNamespace(a=1)) is True
 
 
 def test_base_operation_compile_defaults_to_resolve():

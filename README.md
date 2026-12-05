@@ -94,7 +94,8 @@ class MyMagicFilter(MagicFilter):
 `resolve()` (and a compiled step) returns the new value, raises `RejectOperations` to reject
 it (the following non-important operations are skipped and the value becomes `None`), or
 raises `SwitchModeToAll` / `SwitchModeToAny` to apply the rest of the chain to every item.
-Any other exception propagates.
+Any other exception propagates. `REJECTED` is a signal, never data: a value that is
+`REJECTED` itself is treated as a reject.
 
 `BaseOperation.compile()` returns `self.resolve` by default, so an operation without a
 `compile()` override keeps its exact behaviour. A subclass of a built-in operation that

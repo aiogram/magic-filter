@@ -29,10 +29,10 @@ class FunctionOperation(BaseOperation):
 
     def compile(self) -> Step:
         function, args, kwargs = self.function, self.args, self.kwargs
-        if any(operand_resolver(arg) for arg in kwargs.values()):
+        if any(operand_resolver(arg) is not None for arg in kwargs.values()):
             return self.resolve  # ponytail: magic keyword operands are rare; reference path
         resolve_arg = operand_resolver(args[0]) if len(args) == 1 and not kwargs else None
-        if resolve_arg is None and any(operand_resolver(arg) for arg in args):
+        if resolve_arg is None and any(operand_resolver(arg) is not None for arg in args):
             return self.resolve  # ponytail: several args with a magic one are rare; reference path
         if resolve_arg is not None:
 

@@ -6,6 +6,7 @@ from typing import (
     Any,
     Callable,
     Container,
+    Dict,
     List,
     Optional,
     Pattern,
@@ -47,8 +48,11 @@ MagicT = TypeVar("MagicT", bound="MagicFilter")
 def _step_of(operation: BaseOperation) -> Step:
     # A subclass that overrides only `resolve` keeps its own semantics:
     # take `compile` only when no class below it in the MRO redefines `resolve`.
-    owner = next(klass for klass in type(operation).__mro__ if "compile" in vars(klass) or "resolve" in vars(klass))
-    return operation.compile() if "compile" in vars(owner) else operation.resolve
+    owner = next(
+        (klass for klass in type(operation).__mro__ if "compile" in vars(klass) or "resolve" in vars(klass)),
+        None,
+    )
+    return operation.compile() if owner is not None and "compile" in vars(owner) else operation.resolve
 
 
 def _getattr_path(names: Tuple[str, ...]) -> Step:
@@ -74,48 +78,36 @@ def _steps(operations: Sequence[BaseOperation]) -> List[Tuple[Step, bool]]:
     return steps
 
 
-def _identity(value: Any, initial_value: Any) -> Any:
-    return value
+def _chain(steps: List[Tuple[Step, bool]]) -> Callable[[Any], Any]:
+    """Run the steps in a flat loop (no recursion, so any chain length works)."""
+    functions = tuple(step for step, _ in steps)
+    count = len(functions)
+    # on_reject[i]: index of the nearest important step after i, or `count` if there is none
+    on_reject = [count] * count
+    for index in range(count - 2, -1, -1):
+        on_reject[index] = index + 1 if steps[index + 1][1] else on_reject[index + 1]
 
-
-def _node(step: Step, next_node: Optional[Step], on_reject: Optional[Step]) -> Step:
-    # The rest of the chain, re-rooted on each item in the switch modes
-    rest = next_node or _identity
-
-    def node(value: Any, initial_value: Any) -> Any:
-        try:
-            value = step(value, initial_value)
-        except RejectOperations:
-            value = REJECTED
-        except SwitchModeToAll:
-            return all(rest(item, item) for item in value)
-        except SwitchModeToAny:
-            return any(rest(item, item) for item in value)
-        if value is REJECTED:
-            # Skip to the next important operation with None, or finish with None
-            return None if on_reject is None else on_reject(None, initial_value)
-        return value if next_node is None else next_node(value, initial_value)
-
-    return node
-
-
-def _chain(steps: List[Tuple[Step, bool]]) -> Optional[Step]:
-    """Link the steps right to left; the first node, or None for an empty chain."""
-    node: Optional[Step] = None
-    on_reject: Optional[Step] = None  # the nearest important node after the current one
-    for step, important in reversed(steps):
-        node = _node(step, node, on_reject)
-        if important:
-            on_reject = node
-    return node
-
-
-def _root(first: Optional[Step]) -> Callable[[Any], Any]:
-    if first is None:
-        return lambda value: value
+    def run(value: Any, initial_value: Any, index: int) -> Any:
+        while index < count:
+            try:
+                value = functions[index](value, initial_value)
+            except RejectOperations:
+                value = REJECTED
+            except SwitchModeToAll:
+                # The rest of the chain, re-rooted on each item
+                return all(run(item, item, index + 1) for item in value)
+            except SwitchModeToAny:
+                return any(run(item, item, index + 1) for item in value)
+            if value is REJECTED:
+                # Skip to the next important step with None, or finish with None
+                index = on_reject[index]
+                value = None
+            else:
+                index += 1
+        return value
 
     def compiled(value: Any) -> Any:
-        return first(value, value)
+        return run(value, value, 0)
 
     return compiled
 
@@ -169,17 +161,29 @@ class MagicFilter:
         """
         Return ``check(value)``, equal to ``self.resolve(value)`` for every value.
 
-        Built on the first call and cached: every call returns the same object.
+        Built on the first call and cached: once cached, every call returns the same object.
         """
         compiled = self._compiled
         if compiled is None:
-            # ponytail: no lock; a race builds two equivalent closures and the last write wins
-            compiled = self._compiled = _root(_chain(_steps(self._operations)))
+            # ponytail: no lock; threads racing on the first call may each build an equivalent
+            # closure, and the last write wins
+            compiled = self._compiled = _chain(_steps(self._operations))
         return compiled
 
-    def __reduce__(self) -> Tuple[Any, ...]:
+    def __getstate__(self) -> Any:
         # The cached closure is not picklable; it is rebuilt on demand
-        return type(self), (self._operations,)
+        state: Tuple[Optional[Dict[str, Any]], Dict[str, Any]] = super().__getstate__()  # type: ignore
+        instance_dict, slots = state
+        slots.pop("_compiled", None)
+        return instance_dict, slots
+
+    def __setstate__(self, state: Any) -> None:
+        instance_dict, slots = state
+        if instance_dict:
+            self.__dict__.update(instance_dict)
+        for name, value in slots.items():
+            setattr(self, name, value)
+        self._compiled = None
 
     def __bool__(self) -> bool:
         return True

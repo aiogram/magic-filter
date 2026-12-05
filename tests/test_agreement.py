@@ -405,6 +405,14 @@ def test_item_is_the_initial_value_inside_switch_mode():
     assert (F.items[:].a > F.limit).resolve(value) is False
 
 
+def test_long_chains_do_not_recurse():
+    rule = F
+    for _ in range(5000):
+        rule = rule + 1
+    assert rule.resolve(0) == 5000
+    assert (~F.a).resolve(None) is True
+
+
 def test_important_operation_runs_after_a_reject():
     assert (~F.a.b).resolve(None) is True
 
@@ -423,8 +431,8 @@ def mutate(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str) -> No
 @pytest.mark.parametrize(
     "name,old,new",
     [
-        ("_chain", "if important:", "if False:"),
-        ("_node", "rest(item, item)", "rest(item, initial_value)"),
+        ("_chain", "if steps[index + 1][1]", "if False"),
+        ("_chain", "run(item, item, index + 1)", "run(item, initial_value, index + 1)"),
     ],
     ids=["ignore-important", "drop-item-as-initial-value"],
 )
