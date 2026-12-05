@@ -91,13 +91,13 @@ def _chain(steps: List[Tuple[Step, bool]]) -> Callable[[Any], Any]:
         while index < count:
             try:
                 value = functions[index](value, initial_value)
-            except RejectOperations:
-                value = REJECTED
-            except SwitchModeToAll:
+            except SwitchModeToAll:  # the switch modes are caught before RejectOperations, as in 1.x
                 # The rest of the chain, re-rooted on each item
                 return all(run(item, item, index + 1) for item in value)
             except SwitchModeToAny:
                 return any(run(item, item, index + 1) for item in value)
+            except RejectOperations:
+                value = REJECTED
             if value is REJECTED:
                 # Skip to the next important step with None, or finish with None
                 index = on_reject[index]

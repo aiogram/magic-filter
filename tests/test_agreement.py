@@ -439,3 +439,20 @@ def mutate(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str) -> No
 def test_mutated_compiler_is_caught(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str):
     mutate(monkeypatch, name, old, new)
     assert mismatches(seed=20261205, count=1000)
+
+
+class RejectAndSwitch(RejectOperations, SwitchModeToAll):
+    pass
+
+
+class RaisesRejectAndSwitch(BaseOperation):
+    __slots__ = ()
+
+    def resolve(self, value: Any, initial_value: Any) -> Any:
+        raise RejectAndSwitch(None)
+
+
+def test_switch_mode_wins_over_reject_like_1x():
+    # 1.x catches the switch modes before RejectOperations
+    rule = MagicFilter((RaisesRejectAndSwitch(),))
+    assert check(rule, [1]) == (("ok", (bool, True)), ("ok", (bool, True)))
