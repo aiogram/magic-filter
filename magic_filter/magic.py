@@ -97,10 +97,10 @@ def _chain(steps: List[Tuple[Step, bool]]) -> Callable[[Any], Any]:
                 index += 1
         return value
 
-    def compiled(value: Any) -> Any:
+    def resolver(value: Any) -> Any:
         return run(value, value, 0)
 
-    return compiled
+    return resolver
 
 
 class RegexpMode:

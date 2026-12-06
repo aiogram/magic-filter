@@ -1,5 +1,5 @@
 """
-The compiled form must agree with the 1.x interpreter for every filter and value.
+The cached runner behind MagicFilter.resolve() must agree with the 1.x interpreter for every filter and value.
 
 `reference_resolve` is the 1.x `MagicFilter._resolve`, kept here as the reference.
 During a reference run operand magics resolve through it as well.
@@ -489,7 +489,7 @@ def test_important_operation_runs_after_a_reject():
     assert (~F.a.b).resolve(None) is True
 
 
-# --- mutation check: the suite must catch a broken compiler ------------------------
+# --- mutation check: the suite must catch a broken runner --------------------------
 
 
 def mutate(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str) -> None:
@@ -508,7 +508,7 @@ def mutate(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str) -> No
     ],
     ids=["ignore-important", "drop-item-as-initial-value"],
 )
-def test_mutated_compiler_is_caught(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str):
+def test_mutated_runner_is_caught(monkeypatch: pytest.MonkeyPatch, name: str, old: str, new: str):
     mutate(monkeypatch, name, old, new)
     assert mismatches(seed=20261205, count=1000)
 
