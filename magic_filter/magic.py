@@ -39,20 +39,11 @@ from magic_filter.operations import (
     RCombinationOperation,
     SelectorOperation,
 )
-from magic_filter.operations.base import REJECTED, Step
+from magic_filter.operations.base import REJECTED
 from magic_filter.util import and_op, contains_op, in_op, not_contains_op, not_in_op, or_op
 
 MagicT = TypeVar("MagicT", bound="MagicFilter")
-
-
-def _step_of(operation: BaseOperation) -> Step:
-    # A subclass that overrides only `resolve` keeps its own semantics:
-    # take `compile` only when no class below it in the MRO redefines `resolve`.
-    owner = next(
-        (klass for klass in type(operation).__mro__ if "compile" in vars(klass) or "resolve" in vars(klass)),
-        None,
-    )
-    return operation.compile() if owner is not None and "compile" in vars(owner) else operation.resolve
+Step = Callable[[Any, Any], Any]
 
 
 def _getattr_path(names: Tuple[str, ...]) -> Step:
@@ -74,7 +65,7 @@ def _steps(operations: Sequence[BaseOperation]) -> List[Tuple[Step, bool]]:
         if is_attr and len(ops) > 1:
             steps.append((_getattr_path(tuple(op.name for op in ops)), False))  # type: ignore
         else:
-            steps.extend((_step_of(op), op.important) for op in ops)
+            steps.extend((op.resolve, op.important) for op in ops)
     return steps
 
 
@@ -121,11 +112,11 @@ class RegexpMode:
 
 
 class MagicFilter:
-    __slots__ = ("_operations", "_compiled")
+    __slots__ = ("_operations", "_resolver")
 
     def __init__(self, operations: Tuple[BaseOperation, ...] = ()) -> None:
         self._operations = operations
-        self._compiled: Optional[Callable[[Any], Any]] = None
+        self._resolver: Optional[Callable[[Any], Any]] = None
 
     # An instance of MagicFilter cannot be used as an iterable object because objects
     # with a __getitem__ method can be endlessly iterated, which is not the desired behavior.
@@ -152,29 +143,11 @@ class MagicFilter:
     def _exclude_last(self: MagicT) -> MagicT:
         return self._new(self._operations[:-1])
 
-    @property
-    def operations(self) -> Tuple[BaseOperation, ...]:
-        """The operations of this filter in application order (read-only)."""
-        return self._operations
-
-    def compile(self) -> Callable[[Any], Any]:
-        """
-        Return ``check(value)``, equal to ``self.resolve(value)`` for every value.
-
-        Built on the first call and cached: once cached, every call returns the same object.
-        """
-        compiled = self._compiled
-        if compiled is None:
-            # ponytail: no lock; threads racing on the first call may each build an equivalent
-            # closure, and the last write wins
-            compiled = self._compiled = _chain(_steps(self._operations))
-        return compiled
-
     def __getstate__(self) -> Any:
-        # The cached closure is not picklable; it is rebuilt on demand
+        # The cached runner is not picklable; it is rebuilt on demand
         state: Tuple[Optional[Dict[str, Any]], Dict[str, Any]] = super().__getstate__()  # type: ignore
         instance_dict, slots = state
-        slots.pop("_compiled", None)
+        slots.pop("_resolver", None)
         return instance_dict, slots
 
     def __setstate__(self, state: Any) -> None:
@@ -183,13 +156,17 @@ class MagicFilter:
             self.__dict__.update(instance_dict)
         for name, value in slots.items():
             setattr(self, name, value)
-        self._compiled = None
+        self._resolver = None
 
     def __bool__(self) -> bool:
         return True
 
     def resolve(self: MagicT, value: Any) -> Any:
-        return (self._compiled or self.compile())(value)
+        resolver = self._resolver
+        if resolver is None:
+            # Built on the first call and cached; a race builds equivalent runners, the last write wins
+            resolver = self._resolver = _chain(_steps(self._operations))
+        return resolver(value)
 
     def __getattr__(self: MagicT, item: Any) -> MagicT:
         if item.startswith("_"):

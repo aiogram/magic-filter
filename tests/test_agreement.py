@@ -11,16 +11,90 @@ import random
 import re
 import textwrap
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
 from types import BuiltinMethodType, MethodType, ModuleType, SimpleNamespace
 from typing import Any, Callable, Optional, Tuple
 
 import pytest
 
 import magic_filter.magic as magic_module
-from magic_filter import F, MagicFilter, RegexpMode
+from magic_filter import REJECTED, F, MagicFilter, RegexpMode
 from magic_filter.exceptions import RejectOperations, SwitchModeToAll, SwitchModeToAny
-from magic_filter.operations import BaseOperation, GetAttributeOperation, GetItemOperation
+from magic_filter.operations import (
+    BaseOperation,
+    CallOperation,
+    CastOperation,
+    CombinationOperation,
+    ComparatorOperation,
+    ExtractOperation,
+    FunctionOperation,
+    GetAttributeOperation,
+    GetItemOperation,
+    ImportantCombinationOperation,
+    ImportantFunctionOperation,
+    RCombinationOperation,
+    SelectorOperation,
+)
+
+
+def reference_operand(value: Any, initial_value: Any) -> Any:
+    return reference_resolve(value, initial_value) if isinstance(value, MagicFilter) else value
+
+
+def reference_operation(op: BaseOperation, value: Any, initial_value: Any) -> Any:  # noqa: C901
+    """The 1.x semantics of each built-in operation, frozen here as the reference."""
+    kind = type(op)
+    if kind is GetAttributeOperation:
+        try:
+            return getattr(value, op.name)
+        except AttributeError as e:
+            raise RejectOperations(e) from e
+    if kind is GetItemOperation:
+        if isinstance(value, Iterable):
+            if op.key is ...:
+                raise SwitchModeToAny()
+            if op.key == slice(None, None, None):
+                raise SwitchModeToAll(op.key)
+        try:
+            return value[op.key]
+        except (KeyError, IndexError, TypeError) as e:
+            raise RejectOperations(e) from e
+    if kind is SelectorOperation:
+        if reference_resolve(op.inner, value):
+            return value
+        raise RejectOperations()
+    if kind is ComparatorOperation:
+        return op.comparator(value, reference_operand(op.right, initial_value))
+    if kind in (CombinationOperation, ImportantCombinationOperation):
+        return op.combinator(value, reference_operand(op.right, initial_value))
+    if kind is RCombinationOperation:
+        return op.combinator(reference_operand(op.left, initial_value), value)
+    if kind in (FunctionOperation, ImportantFunctionOperation):
+        try:
+            return op.function(
+                *(reference_operand(arg, initial_value) for arg in op.args),
+                value,
+                **{key: reference_operand(arg, initial_value) for key, arg in op.kwargs.items()},
+            )
+        except (TypeError, ValueError) as e:
+            raise RejectOperations(e) from e
+    if kind is CallOperation:
+        if not callable(value):
+            raise RejectOperations()
+        return value(*op.args, **op.kwargs)
+    if kind is CastOperation:
+        try:
+            return op.func(value)
+        except Exception as e:
+            raise RejectOperations(e) from e
+    if kind is ExtractOperation:
+        if not isinstance(value, Iterable):
+            return None
+        return [item for item in value if reference_resolve(op.extractor, item)]
+    # A custom operation: its own resolve; returning REJECTED is the 2.0 spelling of a reject
+    result = op.resolve(value=value, initial_value=initial_value)
+    if result is REJECTED:
+        raise RejectOperations()
+    return result
 
 
 def reference_resolve(magic: MagicFilter, value: Any, operations: Optional[Tuple[BaseOperation, ...]] = None) -> Any:
@@ -32,7 +106,7 @@ def reference_resolve(magic: MagicFilter, value: Any, operations: Optional[Tuple
         if rejected and not operation.important:
             continue
         try:
-            value = operation.resolve(value=value, initial_value=initial_value)
+            value = reference_operation(operation, value, initial_value)
         except SwitchModeToAll:
             return all(reference_resolve(magic, item, operations[index + 1 :]) for item in value)
         except SwitchModeToAny:
@@ -43,16 +117,6 @@ def reference_resolve(magic: MagicFilter, value: Any, operations: Optional[Tuple
             continue
         rejected = False
     return value
-
-
-@contextmanager
-def reference_mode() -> Any:
-    original = MagicFilter.resolve
-    MagicFilter.resolve = reference_resolve  # type: ignore
-    try:
-        yield
-    finally:
-        MagicFilter.resolve = original  # type: ignore
 
 
 def normalize(result: Any) -> Any:
@@ -76,9 +140,7 @@ def outcome(func: Callable[[Any], Any], value: Any) -> Any:
 
 
 def check(rule: MagicFilter, value: Any) -> Tuple[Any, Any]:
-    with reference_mode():
-        expected = outcome(rule.resolve, value)
-    return expected, outcome(rule.compile(), value)
+    return outcome(lambda v: reference_resolve(rule, v), value), outcome(rule.resolve, value)
 
 
 # --- custom operations and an aiogram-like subclass -----------------------------------
@@ -301,7 +363,7 @@ def mismatches(seed: int, count: int) -> list:
     for rule, value in random_cases(seed, count):
         expected, actual = check(rule, value)
         if expected != actual:
-            found.append((rule.operations, value, expected, actual))
+            found.append((rule._operations, value, expected, actual))
     return found
 
 
@@ -315,7 +377,7 @@ def test_random_chains_agree():
     for rule, value in cases:
         expected, actual = check(rule, value)
         if expected != actual:
-            failed.append((rule.operations, value, expected, actual))
+            failed.append((rule._operations, value, expected, actual))
     assert not failed, "\n".join(map(repr, failed[:5]))
 
 
@@ -338,7 +400,17 @@ VALUES = [
     object(),
 ]
 
+
+class EqualsEverything:
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = object.__hash__
+
+
 RULES = [
+    F[EqualsEverything()],
+    F.split(maxsplit=1),
     F,
     F.a,
     F.a.b.c,

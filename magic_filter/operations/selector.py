@@ -1,7 +1,6 @@
 from typing import TYPE_CHECKING, Any
 
-from magic_filter.exceptions import RejectOperations
-from magic_filter.operations.base import REJECTED, BaseOperation, Step
+from magic_filter.operations.base import REJECTED, BaseOperation
 
 if TYPE_CHECKING:
     from magic_filter import MagicFilter
@@ -14,14 +13,4 @@ class SelectorOperation(BaseOperation):
         self.inner = inner
 
     def resolve(self, value: Any, initial_value: Any) -> Any:
-        if self.inner.resolve(value):
-            return value
-        raise RejectOperations()
-
-    def compile(self) -> Step:
-        resolve = self.inner.resolve
-
-        def step(value: Any, initial_value: Any) -> Any:
-            return value if resolve(value) else REJECTED
-
-        return step
+        return value if self.inner.resolve(value) else REJECTED

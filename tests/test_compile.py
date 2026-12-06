@@ -15,10 +15,11 @@ from magic_filter.operations import (
     GetAttributeOperation,
     RCombinationOperation,
 )
-from magic_filter.operations.base import Step
 
 
 class StartsWith(BaseOperation):
+    """A 2.0-style custom operation: rejects by returning REJECTED."""
+
     __slots__ = ("prefix",)
 
     def __init__(self, prefix: str) -> None:
@@ -26,36 +27,23 @@ class StartsWith(BaseOperation):
 
     def resolve(self, value: Any, initial_value: Any) -> Any:
         if not isinstance(value, str):
-            raise RejectOperations()
+            return REJECTED
         return value.startswith(self.prefix)
-
-    def compile(self) -> Step:
-        prefix = self.prefix
-
-        def step(value: Any, initial_value: Any) -> Any:
-            if not isinstance(value, str):
-                return REJECTED
-            return value.startswith(prefix)
-
-        return step
 
 
 class RaisingStartsWith(StartsWith):
+    """A 1.x-style custom operation: rejects by raising RejectOperations."""
+
     __slots__ = ()
 
-    def compile(self) -> Step:
-        prefix = self.prefix
-
-        def step(value: Any, initial_value: Any) -> Any:
-            if not isinstance(value, str):
-                raise RejectOperations()
-            return value.startswith(prefix)
-
-        return step
+    def resolve(self, value: Any, initial_value: Any) -> Any:
+        if not isinstance(value, str):
+            raise RejectOperations()
+        return value.startswith(self.prefix)
 
 
 class Upper(GetAttributeOperation):
-    """Overrides only `resolve`, so its compiled form must not be GetAttributeOperation's."""
+    """Overrides `resolve`, so the fused attribute path must not be used for it."""
 
     __slots__ = ()
 
@@ -69,21 +57,21 @@ class TaggedFilter(MagicFilter):
         self.tag = tag
 
 
-def test_compile_is_cached():
+def test_resolver_is_cached():
     rule = F.text == "x"
-    check = rule.compile()
-    assert rule.compile() is check
-    assert check(SimpleNamespace(text="x")) is True
+    assert rule.resolve(SimpleNamespace(text="x")) is True
+    resolver = rule._resolver
     assert rule.resolve(SimpleNamespace(text="y")) is False
+    assert rule._resolver is resolver
 
 
 def test_empty_filter_returns_the_value():
     value = object()
-    assert MagicFilter().compile()(value) is value
+    assert MagicFilter().resolve(value) is value
 
 
 @pytest.mark.parametrize("op", [StartsWith, RaisingStartsWith])
-def test_custom_compiled_step_rejects(op: Any):
+def test_custom_operation_rejects(op: Any):
     rule = F.text._extend(op("/"))
     assert rule.resolve(SimpleNamespace(text="/start")) is True
     assert rule.resolve(SimpleNamespace(text=None)) is None
@@ -118,13 +106,8 @@ def test_subclass_state_survives_copy(clone: Any):
 
 def test_unpickles_a_1x_state():
     rule = MagicFilter.__new__(MagicFilter)
-    rule.__setstate__((None, {"_operations": (F.a == 1).operations}))
+    rule.__setstate__((None, {"_operations": (F.a == 1)._operations}))
     assert rule.resolve(SimpleNamespace(a=1)) is True
-
-
-def test_base_operation_compile_defaults_to_resolve():
-    op = StartsWith("/")
-    assert BaseOperation.compile(op) == op.resolve
 
 
 def test_reflected_combination_with_a_magic_operand():
@@ -133,24 +116,22 @@ def test_reflected_combination_with_a_magic_operand():
     assert rule.resolve(value) == (5, value)
 
 
-def test_operations_is_public_and_read_only():
+def test_operations_fields():
     rule = F.a.b == 1
-    assert [type(op) for op in rule.operations] == [
+    assert [type(op) for op in rule._operations] == [
         GetAttributeOperation,
         GetAttributeOperation,
         ComparatorOperation,
     ]
-    assert [op.name for op in rule.operations[:2]] == ["a", "b"]
-    assert rule.operations[2].comparator is operator.eq
-    assert rule.operations[2].right == 1
-    with pytest.raises(AttributeError):
-        rule.operations = ()  # type: ignore[misc]
+    assert [op.name for op in rule._operations[:2]] == ["a", "b"]
+    assert rule._operations[2].comparator is operator.eq
+    assert rule._operations[2].right == 1
 
 
-def test_api_names_need_attr_for_data_fields():
+def test_compile_and_operations_are_attribute_lookups():
     value = SimpleNamespace(compile="c", operations="o")
-    assert F.attr_("compile").resolve(value) == "c"
-    assert F.attr_("operations").resolve(value) == "o"
+    assert F.compile.resolve(value) == "c"
+    assert F.operations.resolve(value) == "o"
 
 
 def test_operations_have_no_instance_dict():
@@ -160,8 +141,8 @@ def test_operations_have_no_instance_dict():
 
 def test_private_builders_return_new_filters():
     rule = F.a.b
-    assert [op.name for op in rule._replace_last(GetAttributeOperation("c")).operations] == ["a", "c"]
-    assert [op.name for op in rule._exclude_last().operations] == ["a"]
+    assert [op.name for op in rule._replace_last(GetAttributeOperation("c"))._operations] == ["a", "c"]
+    assert [op.name for op in rule._exclude_last()._operations] == ["a"]
 
 
 @pytest.mark.parametrize("clone", [pickle.dumps, copy.deepcopy, copy.copy])
