@@ -1,7 +1,21 @@
 import operator
 import re
 from functools import wraps
-from typing import Any, Callable, Container, Optional, Pattern, Tuple, Type, TypeVar, Union
+from itertools import groupby
+from typing import (
+    Any,
+    Callable,
+    Container,
+    Dict,
+    List,
+    Optional,
+    Pattern,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+)
 from warnings import warn
 
 from magic_filter.exceptions import (
@@ -25,9 +39,68 @@ from magic_filter.operations import (
     RCombinationOperation,
     SelectorOperation,
 )
+from magic_filter.operations.base import REJECTED
 from magic_filter.util import and_op, contains_op, in_op, not_contains_op, not_in_op, or_op
 
 MagicT = TypeVar("MagicT", bound="MagicFilter")
+Step = Callable[[Any, Any], Any]
+
+
+def _getattr_path(names: Tuple[str, ...]) -> Step:
+    def step(value: Any, initial_value: Any) -> Any:
+        for name in names:
+            value = getattr(value, name, REJECTED)
+            if value is REJECTED:
+                return REJECTED
+        return value
+
+    return step
+
+
+def _steps(operations: Sequence[BaseOperation]) -> List[Tuple[Step, bool]]:
+    """``(step, important)`` per operation; consecutive plain attribute lookups fuse into one."""
+    steps: List[Tuple[Step, bool]] = []
+    for is_attr, group in groupby(operations, key=lambda op: type(op) is GetAttributeOperation):
+        ops = tuple(group)
+        if is_attr and len(ops) > 1:
+            steps.append((_getattr_path(tuple(op.name for op in ops)), False))  # type: ignore
+        else:
+            steps.extend((op.resolve, op.important) for op in ops)
+    return steps
+
+
+def _chain(steps: List[Tuple[Step, bool]]) -> Callable[[Any], Any]:
+    """Run the steps in a flat loop (no recursion, so any chain length works)."""
+    functions = tuple(step for step, _ in steps)
+    count = len(functions)
+    # on_reject[i]: index of the nearest important step after i, or `count` if there is none
+    on_reject = [count] * count
+    for index in range(count - 2, -1, -1):
+        on_reject[index] = index + 1 if steps[index + 1][1] else on_reject[index + 1]
+
+    def run(value: Any, initial_value: Any, index: int) -> Any:
+        while index < count:
+            try:
+                value = functions[index](value, initial_value)
+            except SwitchModeToAll:  # the switch modes are caught before RejectOperations, as in 1.x
+                # The rest of the chain, re-rooted on each item
+                return all(run(item, item, index + 1) for item in value)
+            except SwitchModeToAny:
+                return any(run(item, item, index + 1) for item in value)
+            except RejectOperations:
+                value = REJECTED
+            if value is REJECTED:
+                # Skip to the next important step with None, or finish with None
+                index = on_reject[index]
+                value = None
+            else:
+                index += 1
+        return value
+
+    def resolver(value: Any) -> Any:
+        return run(value, value, 0)
+
+    return resolver
 
 
 class RegexpMode:
@@ -39,10 +112,11 @@ class RegexpMode:
 
 
 class MagicFilter:
-    __slots__ = ("_operations",)
+    __slots__ = ("_operations", "_resolver")
 
     def __init__(self, operations: Tuple[BaseOperation, ...] = ()) -> None:
         self._operations = operations
+        self._resolver: Optional[Callable[[Any], Any]] = None
 
     # An instance of MagicFilter cannot be used as an iterable object because objects
     # with a __getitem__ method can be endlessly iterated, which is not the desired behavior.
@@ -69,32 +143,30 @@ class MagicFilter:
     def _exclude_last(self: MagicT) -> MagicT:
         return self._new(self._operations[:-1])
 
-    def _resolve(self, value: Any, operations: Optional[Tuple[BaseOperation, ...]] = None) -> Any:
-        initial_value = value
-        if operations is None:
-            operations = self._operations
-        rejected = False
-        for index, operation in enumerate(operations):
-            if rejected and not operation.important:
-                continue
-            try:
-                value = operation.resolve(value=value, initial_value=initial_value)
-            except SwitchModeToAll:
-                return all(self._resolve(value=item, operations=operations[index + 1 :]) for item in value)
-            except SwitchModeToAny:
-                return any(self._resolve(value=item, operations=operations[index + 1 :]) for item in value)
-            except RejectOperations:
-                rejected = True
-                value = None
-                continue
-            rejected = False
-        return value
+    def __getstate__(self) -> Any:
+        # The cached runner is not picklable; it is rebuilt on demand
+        state: Tuple[Optional[Dict[str, Any]], Dict[str, Any]] = super().__getstate__()  # type: ignore
+        instance_dict, slots = state
+        slots.pop("_resolver", None)
+        return instance_dict, slots
+
+    def __setstate__(self, state: Any) -> None:
+        instance_dict, slots = state
+        if instance_dict:
+            self.__dict__.update(instance_dict)
+        for name, value in slots.items():
+            setattr(self, name, value)
+        self._resolver = None
 
     def __bool__(self) -> bool:
         return True
 
     def resolve(self: MagicT, value: Any) -> Any:
-        return self._resolve(value=value)
+        resolver = self._resolver
+        if resolver is None:
+            # Built on the first call and cached; a race builds equivalent runners, the last write wins
+            resolver = self._resolver = _chain(_steps(self._operations))
+        return resolver(value)
 
     def __getattr__(self: MagicT, item: Any) -> MagicT:
         if item.startswith("_"):
@@ -280,7 +352,7 @@ class MagicFilter:
         regexp_func = getattr(pattern, mode)
         return self._extend(FunctionOperation(regexp_func))
 
-    def func(self: MagicT, func: Callable[[Any], Any], *args: Any, **kwargs: Any) -> MagicT:
+    def func(self: MagicT, func: Callable[..., Any], *args: Any, **kwargs: Any) -> MagicT:
         return self._extend(FunctionOperation(func, *args, **kwargs))
 
     def cast(self: MagicT, func: Callable[[Any], Any]) -> MagicT:

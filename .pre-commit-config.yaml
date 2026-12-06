@@ -1,29 +1,32 @@
 repos:
-  - repo: https://github.com/ambv/black
-    rev: stable
+  - repo: https://github.com/psf/black-pre-commit-mirror
+    rev: 26.10.1
     hooks:
       - id: black
         files: ^(magic_filter|tests)
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v2.3.0
+    rev: v6.0.0
     hooks:
-      - id: flake8
-        args: ['--config=.flake8']
-        files: magic_filter
       - id: end-of-file-fixer
       - id: trailing-whitespace
       - id: check-merge-conflict
 
+  - repo: https://github.com/pycqa/flake8
+    rev: 7.5.0
+    hooks:
+      - id: flake8
+        args: ['--config=.flake8']
+        files: ^magic_filter
+
   - repo: https://github.com/pycqa/isort
-    rev: 5.11.5
+    rev: 9.0.2
     hooks:
       - id: isort
-        additional_dependencies: [toml]
         files: ^(magic_filter|tests)
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.4.1
+    rev: v2.4.1
     hooks:
       - id: mypy
         files: ^magic_filter

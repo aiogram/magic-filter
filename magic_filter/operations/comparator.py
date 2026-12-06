@@ -1,18 +1,17 @@
 from typing import Any, Callable
 
-from ..helper import resolve_if_needed
+from ..helper import operand_resolver
 from .base import BaseOperation
 
 
 class ComparatorOperation(BaseOperation):
-    __slots__ = (
-        "right",
-        "comparator",
-    )
+    __slots__ = ("right", "comparator", "_resolve_right")
 
     def __init__(self, right: Any, comparator: Callable[[Any, Any], bool]) -> None:
         self.right = right
         self.comparator = comparator
+        self._resolve_right = operand_resolver(right)
 
     def resolve(self, value: Any, initial_value: Any) -> Any:
-        return self.comparator(value, resolve_if_needed(self.right, initial_value=initial_value))
+        resolve_right = self._resolve_right
+        return self.comparator(value, self.right if resolve_right is None else resolve_right(initial_value))

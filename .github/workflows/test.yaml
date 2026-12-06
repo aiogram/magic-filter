@@ -7,6 +7,28 @@ on:
   pull_request: { }
 
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -e .[dev]
+
+      - name: Lint code
+        run: |
+          flake8 magic_filter
+          isort --check-only --diff magic_filter
+          black --check --diff magic_filter
+          mypy magic_filter
+
   test:
     name: Test
     runs-on: ${{ matrix.os }}
@@ -18,67 +40,47 @@ jobs:
           - macos-latest
           - windows-latest
         python-version:
-          - "3.7"
-          - "3.8"
-          - "3.9"
-          - "3.10"
           - "3.11"
+          - "3.12"
+          - "3.13"
+          - "3.14"
+          - "3.14t"
+          - "3.15"
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@master
+        uses: actions/checkout@v5
 
       - name: Set up Python ${{ matrix.python-version }} on ${{ matrix.os }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Get pip cache dir
-        id: pip-cache
-        run: |
-          echo "::set-output name=dir::$(pip cache dir)"
-
-      - name: pip cache
-        uses: actions/cache@v2
-        with:
-          path: ${{ steps.pip-cache.outputs.dir }}
-          key: ${{ runner.os }}-py${{ matrix.python-version }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-py-${{ matrix.python-version }}-pip-
+          allow-prereleases: true
 
       - name: Install dependencies
-        run: |
-          pip install -e .[dev]
-
-      - name: Lint code
-        run: |
-          flake8 magic_filter
-          isort --check-only -df magic_filter
-          black --check --diff magic_filter
-          mypy magic_filter
+        run: pip install -e .[dev]
 
       - name: Run tests
-        run: |
-          pytest --cov=magic_filter --cov-config .coveragerc --cov-report=xml
+        run: pytest --cov=magic_filter --cov-config .coveragerc --cov-report=xml --cov-fail-under=100
 
-      - uses: codecov/codecov-action@v1
+      - uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          file: coverage.xml
+          files: coverage.xml
           flags: unittests
           name: py-${{ matrix.python-version }}-${{ matrix.os }}
-          fail_ci_if_error: true
+          fail_ci_if_error: false
 
   build:
     name: Build
-    needs: test
+    needs: [lint, test]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@master
+        uses: actions/checkout@v5
 
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -97,7 +99,7 @@ jobs:
           venv/bin/python -c "import magic_filter; print(magic_filter.__version__)"
 
       - name: Publish artifacts
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: package
           path: dist/*

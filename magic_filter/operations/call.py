@@ -1,7 +1,6 @@
 from typing import Any, Dict, Tuple
 
-from ..exceptions import RejectOperations
-from .base import BaseOperation
+from .base import REJECTED, BaseOperation
 
 
 class CallOperation(BaseOperation):
@@ -13,5 +12,7 @@ class CallOperation(BaseOperation):
 
     def resolve(self, value: Any, initial_value: Any) -> Any:
         if not callable(value):
-            raise RejectOperations(TypeError(f"{value} is not callable"))
-        return value(*self.args, **self.kwargs)
+            return REJECTED
+        if self.kwargs:
+            return value(*self.args, **self.kwargs)
+        return value(*self.args)

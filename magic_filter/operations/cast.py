@@ -1,7 +1,6 @@
 from typing import Any, Callable
 
-from ..exceptions import RejectOperations
-from .base import BaseOperation
+from .base import REJECTED, BaseOperation
 
 
 class CastOperation(BaseOperation):
@@ -13,5 +12,5 @@ class CastOperation(BaseOperation):
     def resolve(self, value: Any, initial_value: Any) -> Any:
         try:
             return self.func(value)
-        except Exception as e:
-            raise RejectOperations(e) from e
+        except Exception:
+            return REJECTED
