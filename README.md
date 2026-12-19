@@ -58,6 +58,30 @@ class MyMagicFilter(MagicFilter):
 value. Any other exception propagates. `REJECTED` is a signal, never data: a value that is
 `REJECTED` itself is treated as a reject.
 
+## Introspection
+
+Tools that analyse filters (a linter, a router that pre-sorts handlers) can read a filter's
+operation chain with `magic_filter.introspection.operations()`. It is a function rather than
+a property, so `F.operations` stays an attribute lookup:
+
+```python
+import operator
+
+from magic_filter import F
+from magic_filter.introspection import operations
+from magic_filter.operations import ComparatorOperation, GetAttributeOperation
+
+first, second, compare = operations(F.message.text == "hi")
+assert type(first) is GetAttributeOperation and first.name == "message"
+assert type(compare) is ComparatorOperation and compare.comparator is operator.eq
+```
+
+It returns the immutable tuple `resolve()` runs, or `None` when the filter's class overrides
+`resolve()` (the chain then does not describe what the filter does). Dispatch on the exact
+operation type and treat anything unrecognised as opaque: the classes a given expression
+produces may change, while the built-in classes keep their names and public attributes
+within a major version.
+
 ## 2.0 breaking changes
 
 1. Python 3.11 or newer is required.
