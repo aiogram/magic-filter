@@ -1,10 +1,11 @@
-from . import operations
+from . import introspection, operations
 from .attrdict import AttrDict
 from .magic import MagicFilter, MagicT, RegexpMode
 from .operations.base import REJECTED
 
 __all__ = (
     "__version__",
+    "introspection",
     "operations",
     "MagicFilter",
     "MagicT",
